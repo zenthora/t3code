@@ -888,12 +888,19 @@ export const makeAntigravityPrintRuntime = Effect.fn("makeAntigravityPrintRuntim
             concurrency: "unbounded",
           });
           return yield* child.exitCode.pipe(
-            Effect.mapError(
-              (cause) =>
-                new EffectAcpErrors.AcpTransportError({
-                  detail: "Antigravity print mode terminated unexpectedly.",
-                  cause,
-                }),
+            Effect.catch((cause) =>
+              Ref.get(cancelledRef).pipe(
+                Effect.flatMap((cancelled) =>
+                  cancelled
+                    ? Effect.succeed(0)
+                    : Effect.fail(
+                        new EffectAcpErrors.AcpTransportError({
+                          detail: "Antigravity print mode terminated unexpectedly.",
+                          cause,
+                        }),
+                      ),
+                ),
+              ),
             ),
           );
         }),
