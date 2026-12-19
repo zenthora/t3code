@@ -120,8 +120,9 @@ const PRINT_MODES: ReadonlyArray<{
   },
 ];
 
-export interface AntigravityPrintRuntimeService
-  extends AcpSessionRuntime.AcpSessionRuntime["Service"] {
+type AcpSessionRuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+
+export interface AntigravityPrintRuntimeService extends AcpSessionRuntimeService {
   readonly setOrchestratorSelection: (selection: ModelSelection) => Effect.Effect<void>;
 }
 
