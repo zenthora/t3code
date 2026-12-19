@@ -216,6 +216,7 @@ jobs:
       - name: Report failure or close resolved sync issue
         env:
           GH_TOKEN: ${{ secrets.SYNC_PAT || github.token }}
+          GH_REPO: ${{ github.repository }}
           DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
           NEEDS_MERGE: ${{ steps.sync_fetch.outputs.needs_merge }}
           AHEAD_COUNT: ${{ steps.sync_fetch.outputs.ahead_count }}
