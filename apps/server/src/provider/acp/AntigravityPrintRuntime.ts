@@ -164,7 +164,14 @@ const syncTokenFile = Effect.fn("AntigravityPrintRuntime.syncTokenFile")(functio
   const sourceMtime = yield* fileMtimeMs(fs, sourcePath);
   if (sourceMtime === undefined) return;
   const targetMtime = yield* fileMtimeMs(fs, targetPath);
-  if (targetMtime !== undefined && targetMtime >= sourceMtime) return;
+  if (targetMtime !== undefined && targetMtime > sourceMtime) return;
+  if (targetMtime !== undefined && targetMtime === sourceMtime) {
+    const [sourceContents, targetContents] = yield* Effect.all([
+      fs.readFileString(sourcePath).pipe(Effect.orElseSucceed(() => undefined)),
+      fs.readFileString(targetPath).pipe(Effect.orElseSucceed(() => undefined)),
+    ]);
+    if (sourceContents !== undefined && sourceContents === targetContents) return;
+  }
   yield* fs.makeDirectory(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   yield* fs.copyFile(sourcePath, targetPath);
   yield* fs.chmod(targetPath, 0o600).pipe(Effect.ignore);

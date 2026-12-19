@@ -6,7 +6,6 @@ import {
   type ModelSelection,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -14,7 +13,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
-import * as Scope from "effect/Scope";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import {
@@ -30,7 +28,7 @@ import {
   makeAntigravityPrintRuntime,
 } from "./AntigravityPrintRuntime.ts";
 
-const layerTest = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, HostProcess.layer);
+const layerTest = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
 const instanceId = ProviderInstanceId.make("antigravity");
 
@@ -42,6 +40,7 @@ const catalogModels: ReadonlyArray<ServerProviderModel> = [
 
 const availableModels: ReadonlyArray<AntigravityAvailableModel> = [
   { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+  { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
   { modelId: "gemini-helium-low", name: "Gemini Helium (Low)" },
   { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
 ];
@@ -79,7 +78,7 @@ describe("AntigravityPrintRuntime", () => {
   });
 
   it.layer(layerTest)("mock agy print-mode execution", (it) => {
-    it.effect("streams NDJSON events, persists session id, and resumes with updated settings", () =>
+    it.live("streams NDJSON events, persists session id, and resumes with updated settings", () =>
       Effect.scoped(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
@@ -213,7 +212,7 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-1
       ),
     );
 
-    it.effect("fails resume with -32602 for non-print session ids", () =>
+    it.live("fails resume with -32602 for non-print session ids", () =>
       Effect.scoped(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
@@ -240,7 +239,7 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-1
       ),
     );
 
-    it.effect("cancels a running prompt cleanly", () =>
+    it.live("cancels a running prompt cleanly", () =>
       Effect.scoped(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
@@ -281,7 +280,7 @@ setTimeout(() => {}, 30000);
       ),
     );
 
-    it.effect("surfaces non-zero exit errors", () =>
+    it.live("surfaces non-zero exit errors", () =>
       Effect.scoped(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
