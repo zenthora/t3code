@@ -128,7 +128,7 @@ jobs:
           inputs.skip_tests != true
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: "--filter t3... --filter @t3tools/scripts... --filter @t3tools/monorepo"
+          install-args: "--filter t3... --filter @t3tools/scripts... --filter @t3tools/oxlint-plugin-t3code... --filter @t3tools/monorepo"
 
       - name: Run Antigravity tests, typecheck, and lint
         id: verify
