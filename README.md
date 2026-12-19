@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **Unofficial Fork** — This is an unofficial personal fork based on the T3 Code source code, not affiliated with, endorsed by, or maintained by T3 Tools, Inc. It adds Antigravity (`agy`) Orchestrator Planner/Executor options via a stream-JSON server bridge while staying synced with upstream [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code). See **[FORK.md](./FORK.md)** for setup instructions and trade-offs.
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
