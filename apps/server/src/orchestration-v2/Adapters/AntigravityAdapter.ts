@@ -657,8 +657,10 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
         });
   return {
     ...acpAdapter,
-    planSelectionTransition: (input) => Effect.succeed(antigravitySelectionTransition(input)),
-    openSession: (input) => {
+    planSelectionTransition: (
+      input: Parameters<typeof acpAdapter.planSelectionTransition>[0],
+    ) => Effect.succeed(antigravitySelectionTransition(input)),
+    openSession: (input: Parameters<typeof acpAdapter.openSession>[0]) => {
       if (
         printAdapter !== undefined &&
         (hasCustomAntigravityOrchestratorOptions(input.modelSelection) ||

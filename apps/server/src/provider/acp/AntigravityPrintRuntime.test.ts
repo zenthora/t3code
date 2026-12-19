@@ -33,9 +33,14 @@ const layerTest = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 const instanceId = ProviderInstanceId.make("antigravity");
 
 const catalogModels: ReadonlyArray<ServerProviderModel> = [
-  { slug: "gemini-4-neon", name: "Gemini Neon", isCustom: false },
-  { slug: "gemini-helium", name: "Gemini Helium", isCustom: false },
-  { slug: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", isCustom: false },
+  { slug: "gemini-4-neon", name: "Gemini Neon", isCustom: false, capabilities: null },
+  { slug: "gemini-helium", name: "Gemini Helium", isCustom: false, capabilities: null },
+  {
+    slug: "gemini-pro-orchestrator-neon",
+    name: "Orchestrator (Neon)",
+    isCustom: false,
+    capabilities: null,
+  },
 ];
 
 const availableModels: ReadonlyArray<AntigravityAvailableModel> = [
