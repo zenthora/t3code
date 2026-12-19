@@ -77,7 +77,7 @@ describe("AntigravityPrintRuntime", () => {
     expect(antigravityPrintModeArgs("default")).toEqual([]);
   });
 
-  it.layer(layerTest)("mock agy print-mode execution", (it) => {
+  describe("mock agy print-mode execution", () => {
     it.live("streams NDJSON events, persists session id, and resumes with updated settings", () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -209,7 +209,7 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-1
             }),
           );
         }),
-      ),
+      ).pipe(Effect.provide(layerTest)),
     );
 
     it.live("fails resume with -32602 for non-print session ids", () =>
@@ -236,7 +236,7 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-1
             expect(err.code).toBe(-32602);
           }
         }),
-      ),
+      ).pipe(Effect.provide(layerTest)),
     );
 
     it.live("cancels a running prompt cleanly", () =>
@@ -277,7 +277,7 @@ setTimeout(() => {}, 30000);
           const result = yield* Fiber.join(fiber);
           expect(result.stopReason).toBe("cancelled");
         }),
-      ),
+      ).pipe(Effect.provide(layerTest)),
     );
 
     it.live("surfaces non-zero exit errors", () =>
@@ -316,7 +316,7 @@ process.exit(2);
             expect(err.detail).toContain("boom stderr");
           }
         }),
-      ),
+      ).pipe(Effect.provide(layerTest)),
     );
   });
 });
