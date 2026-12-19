@@ -6,6 +6,7 @@ import {
   type ModelSelection,
   type ServerProviderModel,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -88,6 +89,7 @@ describe("AntigravityPrintRuntime", () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
+          const hostEnv = yield* HostProcess.Environment;
           const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-print-test-" });
           const profileDir = path.join(dir, "profile");
           const cwd = path.join(dir, "workspace");
@@ -127,7 +129,7 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-1
             executableVersion: "1.6.1",
             profileDirectory: profileDir,
             cwd,
-            baseEnv: { PATH: process.env.PATH },
+            baseEnv: { PATH: hostEnv.PATH },
             modelSelection,
             getCatalog: Effect.succeed({
               catalogModels,
@@ -165,7 +167,7 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-1
             executableVersion: "1.6.1",
             profileDirectory: profileDir,
             cwd,
-            baseEnv: { PATH: process.env.PATH },
+            baseEnv: { PATH: hostEnv.PATH },
             modelSelection,
             resumeSessionId: started.sessionId,
             getCatalog: Effect.succeed({
@@ -249,6 +251,7 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-1
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
+          const hostEnv = yield* HostProcess.Environment;
           const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-print-cancel-" });
           const profileDir = path.join(dir, "profile");
           yield* fs.makeDirectory(profileDir, { recursive: true });
@@ -256,6 +259,7 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-1
             dir,
             `
 console.log(JSON.stringify({ event: "init", conversation_id: "conv-cancel" }));
+console.log(JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "run_command" } }));
 setTimeout(() => {}, 30000);
 `,
           );
@@ -263,7 +267,7 @@ setTimeout(() => {}, 30000);
             executablePath: scriptPath,
             profileDirectory: profileDir,
             cwd: dir,
-            baseEnv: { PATH: process.env.PATH },
+            baseEnv: { PATH: hostEnv.PATH },
             modelSelection,
             getCatalog: Effect.succeed({
               catalogModels,
@@ -271,13 +275,17 @@ setTimeout(() => {}, 30000);
               thinkingLevels: new Map(),
             }),
           });
+          const startedUpdate = yield* Deferred.make<void>();
+          yield* runtime.handleSessionUpdate(() =>
+            Deferred.succeed(startedUpdate, undefined).pipe(Effect.asVoid),
+          );
           yield* runtime.start();
           const dispatched = yield* Deferred.make<void>();
           const fiber = yield* runtime
             .prompt({ prompt: [{ type: "text", text: "Wait forever" }] }, { dispatched })
             .pipe(Effect.forkScoped);
           yield* Deferred.await(dispatched);
-          yield* Effect.sleep("150 millis");
+          yield* Deferred.await(startedUpdate);
           yield* runtime.cancel;
           const result = yield* Fiber.join(fiber);
           expect(result.stopReason).toBe("cancelled");
@@ -290,6 +298,7 @@ setTimeout(() => {}, 30000);
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
+          const hostEnv = yield* HostProcess.Environment;
           const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-print-err-" });
           const profileDir = path.join(dir, "profile");
           yield* fs.makeDirectory(profileDir, { recursive: true });
@@ -304,7 +313,7 @@ process.exit(2);
             executablePath: scriptPath,
             profileDirectory: profileDir,
             cwd: dir,
-            baseEnv: { PATH: process.env.PATH },
+            baseEnv: { PATH: hostEnv.PATH },
             modelSelection,
             getCatalog: Effect.succeed({
               catalogModels,

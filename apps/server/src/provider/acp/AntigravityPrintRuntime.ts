@@ -43,6 +43,27 @@ const SessionsMapJson = Schema.fromJsonString(Schema.Record(Schema.String, Schem
 const decodeSessionsMap = Schema.decodeUnknownOption(SessionsMapJson);
 const encodeSessionsMap = Schema.encodeSync(SessionsMapJson);
 
+const PrintSettingsJson = Schema.fromJsonString(
+  Schema.Struct({
+    orchestrator: Schema.Struct({
+      planner: Schema.optional(Schema.String),
+      executor: Schema.optional(Schema.String),
+    }),
+  }),
+);
+const encodePrintSettings = Schema.encodeSync(PrintSettingsJson);
+
+const PrintUserMessageJson = Schema.fromJsonString(
+  Schema.Struct({
+    event: Schema.Literal("user"),
+    message: Schema.Struct({
+      role: Schema.Literal("user"),
+      content: Schema.String,
+    }),
+  }),
+);
+const encodePrintUserMessage = Schema.encodeSync(PrintUserMessageJson);
+
 const PrintUsageSchema = Schema.Struct({
   input_tokens: Schema.optional(Schema.Number),
   output_tokens: Schema.optional(Schema.Number),
@@ -217,36 +238,32 @@ export const prepareAntigravityPrintHome = Effect.fn("prepareAntigravityPrintHom
   return { printHome, acpTokenPath, printTokenPath };
 });
 
-function readSessionsMap(
+const readSessionsMap = Effect.fn("AntigravityPrintRuntime.readSessionsMap")(function* (
   printHome: string,
-): Effect.Effect<Record<string, string>, never, FileSystem.FileSystem | Path.Path> {
-  return Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const raw = yield* fs
-      .readFileString(path.join(printHome, SESSIONS_FILE_NAME))
-      .pipe(Effect.orElseSucceed(() => undefined));
-    if (raw === undefined) return {};
-    return { ...Option.getOrElse(decodeSessionsMap(raw), () => ({})) };
-  });
-}
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const raw = yield* fs
+    .readFileString(path.join(printHome, SESSIONS_FILE_NAME))
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (raw === undefined) return {} as Record<string, string>;
+  return { ...Option.getOrElse(decodeSessionsMap(raw), () => ({})) };
+});
 
-function saveSessionMapping(
+const saveSessionMapping = Effect.fn("AntigravityPrintRuntime.saveSessionMapping")(function* (
   printHome: string,
   t3SessionId: string,
   agyConversationId: string,
-): Effect.Effect<void, never, FileSystem.FileSystem | Path.Path> {
-  return Effect.gen(function* () {
-    const path = yield* Path.Path;
-    const current = yield* readSessionsMap(printHome);
-    if (current[t3SessionId] === agyConversationId) return;
-    current[t3SessionId] = agyConversationId;
-    yield* writeFileStringAtomically({
-      filePath: path.join(printHome, SESSIONS_FILE_NAME),
-      contents: `${encodeSessionsMap(current)}\n`,
-    }).pipe(Effect.ignore);
-  });
-}
+) {
+  const path = yield* Path.Path;
+  const current = yield* readSessionsMap(printHome);
+  if (current[t3SessionId] === agyConversationId) return;
+  current[t3SessionId] = agyConversationId;
+  yield* writeFileStringAtomically({
+    filePath: path.join(printHome, SESSIONS_FILE_NAME),
+    contents: `${encodeSessionsMap(current)}\n`,
+  }).pipe(Effect.ignore);
+});
 
 export function antigravityPrintModeArgs(modeId: string): ReadonlyArray<string> {
   switch (modeId) {
@@ -485,38 +502,39 @@ export const makeAntigravityPrintRuntime = Effect.fn("makeAntigravityPrintRuntim
     return yield* makeStartResult(id);
   });
 
-  const openResumedSession = (resumeId: string) =>
-    Effect.gen(function* () {
-      if (!isAntigravityPrintSessionId(resumeId)) {
-        return yield* EffectAcpErrors.AcpRequestError.invalidParams(
-          `Antigravity session '${resumeId}' is not a print-mode Orchestrator session.`,
-        );
-      }
-      const { printHome } = yield* prepareAntigravityPrintHome(input.profileDirectory).pipe(
-        Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.provideService(Path.Path, path),
-        Effect.mapError(
-          (cause) =>
-            new EffectAcpErrors.AcpTransportError({
-              detail: "Could not prepare Antigravity print-mode profile directory.",
-              cause,
-            }),
-        ),
+  const openResumedSession = Effect.fn("AntigravityPrintRuntime.openResumedSession")(function* (
+    resumeId: string,
+  ) {
+    if (!isAntigravityPrintSessionId(resumeId)) {
+      return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+        `Antigravity session '${resumeId}' is not a print-mode Orchestrator session.`,
       );
-      const sessions = yield* readSessionsMap(printHome).pipe(
-        Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.provideService(Path.Path, path),
+    }
+    const { printHome } = yield* prepareAntigravityPrintHome(input.profileDirectory).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.mapError(
+        (cause) =>
+          new EffectAcpErrors.AcpTransportError({
+            detail: "Could not prepare Antigravity print-mode profile directory.",
+            cause,
+          }),
+      ),
+    );
+    const sessions = yield* readSessionsMap(printHome).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
+    const mapped = sessions[resumeId];
+    if (!mapped) {
+      return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+        `Antigravity print-mode session '${resumeId}' has no saved conversation ID.`,
       );
-      const mapped = sessions[resumeId];
-      if (!mapped) {
-        return yield* EffectAcpErrors.AcpRequestError.invalidParams(
-          `Antigravity print-mode session '${resumeId}' has no saved conversation ID.`,
-        );
-      }
-      yield* Ref.set(sessionIdRef, resumeId);
-      yield* Ref.set(agyConversationIdRef, mapped);
-      return yield* makeStartResult(resumeId);
-    });
+    }
+    yield* Ref.set(sessionIdRef, resumeId);
+    yield* Ref.set(agyConversationIdRef, mapped);
+    return yield* makeStartResult(resumeId);
+  });
 
   const emitUpdate = (
     sessionId: string,
@@ -589,31 +607,33 @@ export const makeAntigravityPrintRuntime = Effect.fn("makeAntigravityPrintRuntim
         ...selection,
         model: modelId,
       })).pipe(Effect.as({})),
-    setConfigOption: (configId, value) =>
-      Effect.gen(function* () {
-        if (configId === "model" && typeof value === "string") {
-          yield* Ref.update(modelSelectionRef, (selection) => ({
-            ...selection,
-            model: value,
-          }));
-        } else if (configId === "mode" && typeof value === "string") {
-          yield* Ref.set(modeIdRef, value);
-        } else {
-          yield* Ref.update(modelSelectionRef, (selection) => ({
-            ...selection,
-            options: [
-              ...(selection.options ?? []).filter((option) => option.id !== configId),
-              { id: configId, value },
-            ],
-          }));
-        }
-        const selection = yield* Ref.get(modelSelectionRef);
-        const catalog = yield* input.getCatalog;
-        const modeId = yield* Ref.get(modeIdRef);
-        return {
-          configOptions: buildConfigOptions(selection, catalog, modeId),
-        };
-      }),
+    setConfigOption: Effect.fn("AntigravityPrintRuntime.setConfigOption")(function* (
+      configId,
+      value,
+    ) {
+      if (configId === "model" && typeof value === "string") {
+        yield* Ref.update(modelSelectionRef, (selection) => ({
+          ...selection,
+          model: value,
+        }));
+      } else if (configId === "mode" && typeof value === "string") {
+        yield* Ref.set(modeIdRef, value);
+      } else {
+        yield* Ref.update(modelSelectionRef, (selection) => ({
+          ...selection,
+          options: [
+            ...(selection.options ?? []).filter((option) => option.id !== configId),
+            { id: configId, value },
+          ],
+        }));
+      }
+      const selection = yield* Ref.get(modelSelectionRef);
+      const catalog = yield* input.getCatalog;
+      const modeId = yield* Ref.get(modeIdRef);
+      return {
+        configOptions: buildConfigOptions(selection, catalog, modeId),
+      };
+    }),
     setModel: (model) =>
       Ref.update(modelSelectionRef, (selection) => ({
         ...selection,
@@ -684,7 +704,7 @@ export const makeAntigravityPrintRuntime = Effect.fn("makeAntigravityPrintRuntim
         resolvedSettings.modelFlag,
       ];
       if (Object.keys(resolvedSettings.orchestrator).length > 0) {
-        args.push("--settings", JSON.stringify({ orchestrator: resolvedSettings.orchestrator }));
+        args.push("--settings", encodePrintSettings({ orchestrator: resolvedSettings.orchestrator }));
       }
       if (existingConversationId !== undefined) {
         args.push("--resume", existingConversationId);
@@ -738,7 +758,7 @@ export const makeAntigravityPrintRuntime = Effect.fn("makeAntigravityPrintRuntim
             yield* Deferred.succeed(promptOptions.dispatched, undefined);
           }
 
-          const inputLine = `${JSON.stringify({
+          const inputLine = `${encodePrintUserMessage({
             event: "user",
             message: { role: "user", content: promptText },
           })}\n`;
@@ -759,8 +779,9 @@ export const makeAntigravityPrintRuntime = Effect.fn("makeAntigravityPrintRuntim
             Effect.ignore,
           );
 
-          const handleEventLine = (line: string) =>
-            Effect.gen(function* () {
+          const handleEventLine = Effect.fn("AntigravityPrintRuntime.handleEventLine")(function* (
+            line: string,
+          ) {
               const trimmed = line.trim();
               if (!trimmed) return;
               const decoded = decodePrintStreamEvent(trimmed);
