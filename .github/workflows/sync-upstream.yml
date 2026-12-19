@@ -1,0 +1,318 @@
+name: Sync Upstream Fork
+
+on:
+  schedule:
+    # Run every 6 hours, offset from :00 to avoid GitHub cron load spikes.
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run merge and checks without pushing branches or modifying issues"
+        type: boolean
+        required: false
+        default: false
+      skip_tests:
+        description: "Skip Antigravity tests, typecheck, and lint (emergency use only)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: pingdotgg/t3code
+  UPSTREAM_BRANCH: main
+  FORK_MIRROR_BRANCH: main
+  FORK_FEATURE_BRANCH: feat/antigravity-orchestrator-options
+  SYNC_ISSUE_LABEL: upstream-sync
+  SYNC_ISSUE_TITLE: "[upstream-sync] Manual intervention needed for feat/antigravity-orchestrator-options"
+
+jobs:
+  sync:
+    name: Sync & verify against pingdotgg/t3code
+    if: github.repository == 'zenthora/t3code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout fork branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.FORK_FEATURE_BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || github.token }}
+
+      - name: Fetch upstream and sync mirror branch
+        id: sync_fetch
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || github.token }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
+          git fetch --no-tags origin "${FORK_MIRROR_BRANCH}"
+
+          UPSTREAM_SHA=$(git rev-parse "upstream/${UPSTREAM_BRANCH}")
+          UPSTREAM_SHORT=$(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")
+          ORIGIN_MAIN_SHA=$(git rev-parse "origin/${FORK_MIRROR_BRANCH}")
+
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+          echo "upstream_short=${UPSTREAM_SHORT}" >> "$GITHUB_OUTPUT"
+
+          # Keep origin/main as a pure fast-forward mirror of upstream/main.
+          MAIN_SYNC_STATUS="up-to-date"
+          if [[ "${ORIGIN_MAIN_SHA}" != "${UPSTREAM_SHA}" ]]; then
+            if [[ "${DRY_RUN}" == "true" ]]; then
+              MAIN_SYNC_STATUS="dry-run-pending"
+            else
+              PUSH_ERR_FILE=$(mktemp)
+              if git push origin "refs/remotes/upstream/${UPSTREAM_BRANCH}:refs/heads/${FORK_MIRROR_BRANCH}" 2>"${PUSH_ERR_FILE}"; then
+                MAIN_SYNC_STATUS="updated"
+              else
+                cat "${PUSH_ERR_FILE}" >&2
+                if grep -qiE "workflows|workflow|refusing to allow" "${PUSH_ERR_FILE}"; then
+                  echo "workflow_perm_blocked=true" >> "$GITHUB_OUTPUT"
+                  MAIN_SYNC_STATUS="blocked-workflow-perm"
+                else
+                  rm -f "${PUSH_ERR_FILE}"
+                  exit 1
+                fi
+              fi
+              rm -f "${PUSH_ERR_FILE}"
+            fi
+          fi
+          echo "main_sync_status=${MAIN_SYNC_STATUS}" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+            echo "needs_merge=false" >> "$GITHUB_OUTPUT"
+            echo "ahead_count=0" >> "$GITHUB_OUTPUT"
+            echo "Fork branch ${FORK_FEATURE_BRANCH} already contains upstream/${UPSTREAM_BRANCH} (${UPSTREAM_SHORT})."
+          else
+            AHEAD_COUNT=$(git rev-list --count "HEAD..upstream/${UPSTREAM_BRANCH}")
+            echo "needs_merge=true" >> "$GITHUB_OUTPUT"
+            echo "ahead_count=${AHEAD_COUNT}" >> "$GITHUB_OUTPUT"
+            echo "Upstream is ${AHEAD_COUNT} commit(s) ahead (${UPSTREAM_SHORT})."
+          fi
+
+      - name: Attempt merge of upstream/main
+        id: merge
+        if: steps.sync_fetch.outputs.needs_merge == 'true'
+        run: |
+          set -euo pipefail
+          UPSTREAM_SHORT="${{ steps.sync_fetch.outputs.upstream_short }}"
+          if git merge --no-edit -m "chore: merge upstream ${UPSTREAM_REPO}@${UPSTREAM_SHORT}" "upstream/${UPSTREAM_BRANCH}"; then
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            echo "merge_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+            echo "Clean merge succeeded at $(git rev-parse --short HEAD)."
+          else
+            CONFLICTS=$(git diff --name-only --diff-filter=U | tr '\n' ',' | sed 's/,$//')
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            echo "conflicted_files=${CONFLICTS}" >> "$GITHUB_OUTPUT"
+            echo "Merge conflict in: ${CONFLICTS}" >&2
+            git merge --abort
+          fi
+
+      - name: Setup Vite+ and server workspace dependencies
+        if: >-
+          steps.sync_fetch.outputs.needs_merge == 'true' &&
+          steps.merge.outputs.conflict == 'false' &&
+          inputs.skip_tests != true
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: "--filter t3... --filter @t3tools/monorepo"
+
+      - name: Run Antigravity tests, typecheck, and lint
+        id: verify
+        if: >-
+          steps.sync_fetch.outputs.needs_merge == 'true' &&
+          steps.merge.outputs.conflict == 'false' &&
+          inputs.skip_tests != true
+        run: |
+          set +e
+          FAILED_STEP=""
+
+          echo "=== Antigravity Vitest suites ==="
+          (
+            cd apps/server
+            vp test run \
+              src/provider/acp/AntigravityOrchestrator.test.ts \
+              src/provider/acp/AntigravityPrintRuntime.test.ts \
+              src/provider/AntigravityProvider.test.ts \
+              src/orchestration-v2/Adapters/AntigravityAdapter.test.ts
+          )
+          if [[ $? -ne 0 ]]; then
+            FAILED_STEP="vitest"
+          fi
+
+          if [[ -z "${FAILED_STEP}" ]]; then
+            echo "=== Server typecheck (effect-tsgo tsrs) ==="
+            (
+              cd apps/server
+              vp exec effect-tsgo tsrs --noEmit
+            )
+            if [[ $? -ne 0 ]]; then
+              FAILED_STEP="typecheck"
+            fi
+          fi
+
+          if [[ -z "${FAILED_STEP}" ]]; then
+            echo "=== Lint modified Antigravity files (effect-tsgo vp lint) ==="
+            vp exec effect-tsgo vp lint \
+              apps/server/src/provider/acp/AntigravityOrchestrator.ts \
+              apps/server/src/provider/acp/AntigravityOrchestrator.test.ts \
+              apps/server/src/provider/acp/AntigravityPrintRuntime.ts \
+              apps/server/src/provider/acp/AntigravityPrintRuntime.test.ts \
+              apps/server/src/provider/AntigravityProvider.ts \
+              apps/server/src/provider/AntigravityProvider.test.ts \
+              apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts \
+              apps/server/src/provider/Drivers/AntigravityDriver.ts
+            if [[ $? -ne 0 ]]; then
+              FAILED_STEP="lint"
+            fi
+          fi
+
+          if [[ -n "${FAILED_STEP}" ]]; then
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            echo "failed_step=${FAILED_STEP}" >> "$GITHUB_OUTPUT"
+            echo "Verification failed at step: ${FAILED_STEP}" >&2
+          else
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push merged fork branch
+        id: push
+        if: >-
+          steps.sync_fetch.outputs.needs_merge == 'true' &&
+          steps.merge.outputs.conflict == 'false' &&
+          (inputs.skip_tests == true || steps.verify.outputs.passed == 'true') &&
+          inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          PUSH_ERR_FILE=$(mktemp)
+          if git push origin "HEAD:refs/heads/${FORK_FEATURE_BRANCH}" 2>"${PUSH_ERR_FILE}"; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "workflow_perm_blocked=false" >> "$GITHUB_OUTPUT"
+          else
+            cat "${PUSH_ERR_FILE}" >&2
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            if grep -qiE "workflows|workflow|refusing to allow" "${PUSH_ERR_FILE}"; then
+              echo "workflow_perm_blocked=true" >> "$GITHUB_OUTPUT"
+            else
+              rm -f "${PUSH_ERR_FILE}"
+              exit 1
+            fi
+          fi
+          rm -f "${PUSH_ERR_FILE}"
+
+      - name: Report failure or close resolved sync issue
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || github.token }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+          NEEDS_MERGE: ${{ steps.sync_fetch.outputs.needs_merge }}
+          AHEAD_COUNT: ${{ steps.sync_fetch.outputs.ahead_count }}
+          UPSTREAM_SHA: ${{ steps.sync_fetch.outputs.upstream_sha }}
+          UPSTREAM_SHORT: ${{ steps.sync_fetch.outputs.upstream_short }}
+          MAIN_SYNC_STATUS: ${{ steps.sync_fetch.outputs.main_sync_status }}
+          MAIN_WORKFLOW_BLOCKED: ${{ steps.sync_fetch.outputs.workflow_perm_blocked }}
+          CONFLICT: ${{ steps.merge.outputs.conflict }}
+          CONFLICTED_FILES: ${{ steps.merge.outputs.conflicted_files }}
+          VERIFY_PASSED: ${{ steps.verify.outputs.passed }}
+          FAILED_STEP: ${{ steps.verify.outputs.failed_step }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+          PUSH_WORKFLOW_BLOCKED: ${{ steps.push.outputs.workflow_perm_blocked }}
+          MERGE_SHA: ${{ steps.merge.outputs.merge_sha }}
+        run: |
+          set -euo pipefail
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          PROBLEM=""
+          BODY=""
+
+          if [[ "${CONFLICT}" == "true" ]]; then
+            PROBLEM="merge-conflict"
+            BODY=$(cat <<EOF
+          Automated merge of \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\` (${AHEAD_COUNT} upstream commit(s)) into \`${FORK_FEATURE_BRANCH}\` hit merge conflicts.
+
+          - **Workflow run:** ${RUN_URL}
+          - **Upstream commit:** \`${UPSTREAM_SHA}\`
+          - **Conflicted files:** \`${CONFLICTED_FILES}\`
+
+          ### Resolve locally
+          \`\`\`bash
+          git fetch upstream main
+          git checkout ${FORK_FEATURE_BRANCH}
+          git merge upstream/main
+          # resolve conflicts, run tests, then push:
+          git push origin ${FORK_FEATURE_BRANCH}
+          \`\`\`
+          EOF
+            )
+          elif [[ "${NEEDS_MERGE}" == "true" && "${VERIFY_PASSED}" == "false" ]]; then
+            PROBLEM="verification-failed"
+            BODY=$(cat <<EOF
+          \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\` merged cleanly into \`${FORK_FEATURE_BRANCH}\`, but verification failed at **${FAILED_STEP}**. The merge was **not** pushed.
+
+          - **Workflow run:** ${RUN_URL}
+          - **Upstream commit:** \`${UPSTREAM_SHA}\`
+          - **Failed check:** \`${FAILED_STEP}\`
+          EOF
+            )
+          elif [[ "${PUSH_WORKFLOW_BLOCKED}" == "true" || "${MAIN_WORKFLOW_BLOCKED}" == "true" ]]; then
+            PROBLEM="workflow-permission"
+            BODY=$(cat <<EOF
+          Upstream \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\` modified files under \`.github/workflows/\`. GitHub's default \`GITHUB_TOKEN\` cannot push commits that modify workflow files.
+
+          - **Workflow run:** ${RUN_URL}
+          - **Upstream commit:** \`${UPSTREAM_SHA}\`
+
+          ### Fix permanently
+          Add a repository secret named \`SYNC_PAT\` with \`repo\` + \`workflow\` scopes (or fine-grained **Contents: Read & write**, **Workflows: Read & write**, **Issues: Read & write** on \`${GITHUB_REPOSITORY}\`), then re-run **Sync Upstream Fork**.
+          EOF
+            )
+          fi
+
+          # Write job summary
+          {
+            echo "### Upstream Sync Summary"
+            echo "- **Upstream:** \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\`"
+            echo "- **Mirror (\`${FORK_MIRROR_BRANCH}\`):** \`${MAIN_SYNC_STATUS}\`"
+            echo "- **Feature branch (\`${FORK_FEATURE_BRANCH}\`):** needs_merge=\`${NEEDS_MERGE}\`, pushed=\`${PUSHED:-false}\`, dry_run=\`${DRY_RUN}\`"
+            if [[ -n "${PROBLEM}" ]]; then
+              echo "- **Status:** Failed (\`${PROBLEM}\`)"
+            else
+              echo "- **Status:** OK"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            if [[ -n "${PROBLEM}" ]]; then
+              echo "Dry run detected issue: ${PROBLEM}" >&2
+              exit 1
+            fi
+            exit 0
+          fi
+
+          # Ensure label exists
+          gh label create "${SYNC_ISSUE_LABEL}" --color "d93f0b" --description "Automated upstream fork sync alerts" --force 2>/dev/null || true
+
+          EXISTING_ISSUE=$(gh issue list --state open --label "${SYNC_ISSUE_LABEL}" --search "\"${SYNC_ISSUE_TITLE}\" in:title" --json number --jq '.[0].number // empty')
+
+          if [[ -n "${PROBLEM}" ]]; then
+            if [[ -n "${EXISTING_ISSUE}" ]]; then
+              gh issue comment "${EXISTING_ISSUE}" --body "${BODY}"
+            else
+              gh issue create --title "${SYNC_ISSUE_TITLE}" --label "${SYNC_ISSUE_LABEL}" --body "${BODY}"
+            fi
+            exit 1
+          elif [[ -n "${EXISTING_ISSUE}" && ( "${PUSHED}" == "true" || "${NEEDS_MERGE}" == "false" ) ]]; then
+            gh issue close "${EXISTING_ISSUE}" --comment "Upstream sync is healthy again at \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\` (merge \`${MERGE_SHA:-already-synced}\`, [run](${RUN_URL}))."
+          fi
