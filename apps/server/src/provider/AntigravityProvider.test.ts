@@ -1180,3 +1180,132 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
     }),
   );
 });
+
+describe("Antigravity Orchestrator option descriptors", () => {
+  it("exposes planner/executor descriptors on Orchestrator models and preserves them on config updates", () => {
+    const setup = {
+      models: {
+        currentModelId: "gemini-4-neon-high",
+        availableModels: [
+          { modelId: "gemini-4-neon-low", name: "Gemini Neon (Low)" },
+          { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+          { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+          { modelId: "gemini-helium-low", name: "Gemini Helium (Low)" },
+          { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        ],
+      },
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select" as const,
+          currentValue: "gemini-4-neon",
+          options: [
+            { value: "gemini-4-neon", name: "Gemini Neon" },
+            { value: "gemini-helium", name: "Gemini Helium" },
+            { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+          ],
+        },
+        {
+          id: "thought_level",
+          name: "Thinking Level",
+          category: "thought_level",
+          type: "select" as const,
+          currentValue: "high",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "Extra" },
+          ],
+        },
+      ],
+    };
+    const models = buildAntigravityModelsFromSession(setup, new Map());
+    const neon = models.find((model) => model.slug === "gemini-4-neon");
+    const orch = models.find((model) => model.slug === "gemini-pro-orchestrator-neon");
+    expect(neon?.capabilities?.optionDescriptors?.map((d) => d.id)).toEqual(["thought_level"]);
+    expect(orch?.capabilities?.optionDescriptors?.map((d) => d.id)).toEqual([
+      "orchestrator_planner",
+      "orchestrator_planner_effort",
+      "orchestrator_executor",
+      "orchestrator_executor_effort",
+    ]);
+  });
+
+  it.layer(layerTest)(
+    "preserves cached availableModels across onConfigOptionsUpdated and clears on sign-out",
+    (it) => {
+      it.effect("keeps orchestrator descriptors after config update", () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness();
+          yield* harness.initialize;
+          const orchestratorStarted: AcpSessionRuntime.AcpSessionRuntimeStartResult = {
+            sessionId: "session-orch",
+            initializeResult,
+            modelConfigId: "model",
+            sessionSetupResult: {
+              sessionId: "session-orch",
+              models: {
+                currentModelId: "gemini-4-neon-high",
+                availableModels: [
+                  { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+                  { modelId: "gemini-helium-low", name: "Gemini Helium (Low)" },
+                  { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+                ],
+              },
+              configOptions: [
+                {
+                  id: "model",
+                  name: "Model",
+                  category: "model",
+                  type: "select",
+                  currentValue: "gemini-4-neon",
+                  options: [
+                    { value: "gemini-4-neon", name: "Gemini Neon" },
+                    { value: "gemini-helium", name: "Gemini Helium" },
+                    { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+                  ],
+                },
+              ],
+            },
+          };
+          yield* harness.provider.onSessionStarted(orchestratorStarted, "/workspace");
+          expect((yield* harness.provider.getCatalogMetadata()).availableModels).toHaveLength(3);
+
+          yield* harness.provider.onConfigOptionsUpdated(
+            [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: "gemini-pro-orchestrator-neon",
+                options: [
+                  { value: "gemini-4-neon", name: "Gemini Neon" },
+                  { value: "gemini-helium", name: "Gemini Helium" },
+                  { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+                ],
+              },
+            ],
+            { fromCatalogProbe: true },
+          );
+          const snapshot = yield* harness.provider.snapshot.getSnapshot;
+          const orch = snapshot.models.find(
+            (model) => model.slug === "gemini-pro-orchestrator-neon",
+          );
+          expect(orch?.capabilities?.optionDescriptors?.map((d) => d.id)).toEqual([
+            "orchestrator_planner",
+            "orchestrator_planner_effort",
+            "orchestrator_executor",
+            "orchestrator_executor_effort",
+          ]);
+          expect((yield* harness.provider.getCatalogMetadata()).availableModels).toHaveLength(3);
+
+          yield* harness.provider.onSignedOut;
+          expect((yield* harness.provider.getCatalogMetadata()).availableModels).toEqual([]);
+        }),
+      );
+    },
+  );
+});

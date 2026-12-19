@@ -1,5 +1,6 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  type ModelSelection,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderSetupError,
@@ -77,6 +78,14 @@ import {
 } from "@t3tools/provider-acp/server/adapter";
 
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
+import {
+  ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS,
+  antigravitySelectionTransition,
+  hasCustomAntigravityOrchestratorOptions,
+  isAntigravityOrchestratorModel,
+  isAntigravityPrintSessionId,
+} from "../../provider/acp/AntigravityOrchestrator.ts";
+import type { AntigravityPrintRuntimeService } from "../../provider/acp/AntigravityPrintRuntime.ts";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
@@ -106,6 +115,13 @@ export interface AntigravityAdapterOptions {
     input: AntigravityAdapterRuntimeInput,
   ) => Effect.Effect<
     AcpSessionRuntime.AcpSessionRuntime["Service"],
+    EffectAcpErrors.AcpError | ProviderSetupError,
+    Scope.Scope
+  >;
+  readonly makePrintRuntime?: (
+    input: AcpAdapterRuntimeInput & { readonly modelSelection: ModelSelection },
+  ) => Effect.Effect<
+    AntigravityPrintRuntimeService,
     EffectAcpErrors.AcpError | ProviderSetupError,
     Scope.Scope
   >;
@@ -332,6 +348,13 @@ export function makeAntigravityAcpAdapterFlavor(
         start: Effect.fn("AntigravityAdapter.start")(
           function* () {
             const { resumeSessionId } = input;
+            if (isAntigravityPrintSessionId(resumeSessionId)) {
+              return yield* new EffectAcpErrors.AcpRequestError({
+                code: -32602,
+                method: "session/resume",
+                errorMessage: "Antigravity print orchestrator session cannot be resumed in ACP.",
+              });
+            }
             if (
               resumeSessionId !== undefined &&
               profileDirectory !== undefined &&
@@ -381,6 +404,7 @@ export function makeAntigravityAcpAdapterFlavor(
     mcpOverHttp: true,
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
+    ownedModelOptionIds: ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS,
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
@@ -531,6 +555,72 @@ export function makeAntigravityAcpAdapterFlavor(
   };
 }
 
+function isAntigravityPrintRuntimeService(
+  runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+): runtime is AntigravityPrintRuntimeService {
+  return (
+    "setOrchestratorSelection" in runtime &&
+    typeof runtime.setOrchestratorSelection === "function"
+  );
+}
+
+export function makeAntigravityPrintAcpAdapterFlavor(
+  options: AntigravityAdapterOptions &
+    AntigravityFlavorServices & {
+      readonly makePrintRuntime: NonNullable<AntigravityAdapterOptions["makePrintRuntime"]>;
+    },
+): AcpAdapterFlavor {
+  return {
+    driver: ANTIGRAVITY_PROVIDER,
+    runtimeHarness: "Antigravity",
+    capabilities: AntigravityProviderCapabilities,
+    makeRuntime: Effect.fn("AntigravityPrintAdapter.makeRuntime")(
+      function* (input: AcpAdapterRuntimeInput) {
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const runtime = yield* options
+          .withProcess(
+            Scope.close(scope, Exit.void),
+            options.makePrintRuntime({
+              ...input,
+              modelSelection: {
+                instanceId: options.instanceId,
+                model: "gemini-pro-orchestrator-neon",
+              },
+            }),
+          )
+          .pipe(Effect.provideService(Scope.Scope, scope));
+        return runtime;
+      },
+      Effect.mapError((cause): EffectAcpErrors.AcpError =>
+        cause._tag === "ProviderSetupError"
+          ? new EffectAcpErrors.AcpTransportError({ detail: cause.detail, cause })
+          : cause,
+      ),
+    ),
+    ownedModelOptionIds: ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS,
+    applyModelSelection: Effect.fn("AntigravityPrintAdapter.applyModelSelection")(function* ({
+      runtime,
+      modelSelection,
+    }) {
+      if (isAntigravityPrintRuntimeService(runtime)) {
+        yield* runtime.setOrchestratorSelection(modelSelection);
+      }
+      return modelSelection.model;
+    }),
+    sessionModeForPolicy: (policy) =>
+      policy.interactionMode === "plan" ? "plan" : antigravityPermissionMode(policy.runtimeMode),
+    runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
+    preferResumeSession: true,
+    steersWithPrompt: () => false,
+    restartRuntimeAfterInterrupt: false,
+    idleTimeoutMs: ANTIGRAVITY_IDLE_TIMEOUT_MS,
+    reportsPerTurnPromptUsage: true,
+    promptInactivityTimeout: "15 minutes",
+    requiresSignIn: isAntigravitySignInRequiredError,
+    promptFailure: antigravityPromptFailure,
+  };
+}
+
 export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(function* (
   options: AntigravityAdapterOptions,
 ) {
@@ -540,7 +630,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     path: yield* Path.Path,
     host: yield* ProviderHost.ProviderHost,
   };
-  return yield* makeAcpAdapter({
+  const acpAdapter = yield* makeAcpAdapter({
     instanceId: options.instanceId,
     flavor: makeAntigravityAcpAdapterFlavor({ ...options, ...services }),
     selfInvocation: options.selfInvocation,
@@ -549,4 +639,35 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
       ? {}
       : { continuationRequests: options.continuationRequests }),
   });
+  const printAdapter =
+    options.makePrintRuntime === undefined
+      ? undefined
+      : yield* makeAcpAdapter({
+          instanceId: options.instanceId,
+          flavor: makeAntigravityPrintAcpAdapterFlavor({
+            ...options,
+            ...services,
+            makePrintRuntime: options.makePrintRuntime,
+          }),
+          selfInvocation: options.selfInvocation,
+          ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
+          ...(options.continuationRequests === undefined
+            ? {}
+            : { continuationRequests: options.continuationRequests }),
+        });
+  return {
+    ...acpAdapter,
+    planSelectionTransition: (input) => Effect.succeed(antigravitySelectionTransition(input)),
+    openSession: (input) => {
+      if (
+        printAdapter !== undefined &&
+        (hasCustomAntigravityOrchestratorOptions(input.modelSelection) ||
+          (isAntigravityOrchestratorModel(input.modelSelection.model) &&
+            isAntigravityPrintSessionId(input.initialNativeThreadId)))
+      ) {
+        return printAdapter.openSession(input);
+      }
+      return acpAdapter.openSession(input);
+    },
+  };
 });

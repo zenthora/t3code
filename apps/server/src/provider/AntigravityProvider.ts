@@ -53,6 +53,11 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 
 import { antigravityThinkingConfig } from "./acp/AntigravityConfig.ts";
+import {
+  buildAntigravityOrchestratorOptionDescriptors,
+  isAntigravityOrchestratorModel,
+  type AntigravityAvailableModel,
+} from "./acp/AntigravityOrchestrator.ts";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
@@ -128,6 +133,7 @@ export function buildAntigravityModelsFromSession(
     readonly defaultModel?: string | undefined;
     readonly authoritative?: boolean;
     readonly supportsAudioInput?: boolean;
+    readonly availableModels?: ReadonlyArray<AntigravityAvailableModel> | undefined;
   },
 ): ReadonlyArray<ServerProviderModel> {
   const config = setup.configOptions?.find(
@@ -167,6 +173,15 @@ export function buildAntigravityModelsFromSession(
       authoritative && entry.value === currentValue
         ? (currentThinking ?? null)
         : thinkingLevels.get(entry.value);
+    const capabilities = isAntigravityOrchestratorModel(entry.value)
+      ? createModelCapabilities({
+          optionDescriptors: buildAntigravityOrchestratorOptionDescriptors({
+            familyModels: entries,
+            thinkingLevels,
+            availableModels: options?.availableModels ?? setup.models?.availableModels,
+          }),
+        })
+      : thinkingCapabilities(observed);
     return [
       {
         slug: entry.value,
@@ -178,7 +193,7 @@ export function buildAntigravityModelsFromSession(
           : {}),
         // Levels differ per model. The registry keeps cached levels for a model reported without
         // any, and a cached default for one learned from a live session.
-        capabilities: thinkingCapabilities(observed),
+        capabilities,
       },
     ];
   });
@@ -339,6 +354,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   // Commands of folders whose draft entry a skill scan dropped, so later scans still report them.
   const workspaceCommands = new Map<string, ServerProvider["slashCommands"]>();
   const thinkingLevels = new Map<string, ThinkingConfig | null>();
+  let availableModels: ReadonlyArray<AntigravityAvailableModel> = [];
   let defaultModelSlug: string | undefined;
   const observeThinkingLevels = (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
@@ -619,6 +635,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       if (modelSlug) defaultModelSlug = modelSlug;
     }
     observeThinkingLevels(started.sessionSetupResult.configOptions, authoritative);
+    if (started.sessionSetupResult.models?.availableModels.length) {
+      availableModels = started.sessionSetupResult.models.availableModels.map((model) => ({
+        modelId: model.modelId,
+        name: model.name,
+      }));
+    }
     const before = yield* SubscriptionRef.get(metadata);
     const supportsTextGeneration = yield* options.supportsTextGeneration;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
@@ -660,6 +682,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             defaultModel: defaultModelSlug,
             authoritative,
             supportsAudioInput,
+            availableModels,
           }),
           supportedRuntimeModes,
           supportsTextGeneration,
@@ -728,6 +751,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         defaultModel: defaultModelSlug,
         authoritative,
         supportsAudioInput: state.supportsAudioInput,
+        availableModels,
       });
       if (Equal.equals(state.draft.models, models)) return Option.none();
       return Option.some({ ...state, draft: { ...state.draft, models } });
@@ -810,6 +834,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     discoveredSkills.clear();
     workspaceCommands.clear();
     thinkingLevels.clear();
+    availableModels = [];
     defaultModelSlug = undefined;
   });
 
@@ -887,5 +912,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     onSignedOut: clearAccountMetadata(),
     onAuthRequired: clearAccountMetadata(),
     snapshotForCwd,
+    getCatalogMetadata: () =>
+      Effect.sync(() => ({
+        availableModels,
+        thinkingLevels: new Map(thinkingLevels),
+      })),
   };
 });

@@ -49,7 +49,7 @@ import {
   makeLazyProviderAdapter,
   makeLazyProviderTextGeneration,
 } from "@t3tools/provider-core/server/lazyAdapter";
-import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+import { antigravitySelectionTransition } from "../acp/AntigravityOrchestrator.ts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
   antigravityExpandsSkillsConfigHome,
@@ -1212,21 +1212,77 @@ export const AntigravityDriver: ProviderDriver<
             },
           })),
         ),
-      planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
+      planSelectionTransition: (transition) =>
+        Effect.succeed(antigravitySelectionTransition(transition)),
       loadModule: () =>
         Promise.all([
           import("../../orchestration-v2/Adapters/AntigravityAdapter.ts"),
           import("@t3tools/provider-acp/server/nativeLogging"),
+          import("../acp/AntigravityPrintRuntime.ts"),
         ]),
       create: Effect.fn("AntigravityDriver.createAdapter")(function* ([
         { makeAntigravityAdapter },
         { makeAcpNativeLoggerFactory },
+        { makeAntigravityPrintRuntime },
       ]) {
         const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
         return yield* makeAntigravityAdapter({
           instanceId,
           selfInvocation,
           makeRuntime,
+          makePrintRuntime: Effect.fn("AntigravityDriver.makePrintRuntime")(function* (input) {
+            if (authConfigIssue !== null) {
+              return yield* new ProviderSetupError({
+                instanceId,
+                operation: "configure",
+                detail: authConfigIssue,
+              });
+            }
+            const executable = yield* installation
+              .acquire(settings.binaryPath, processEnvironment)
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSetupError({
+                      instanceId,
+                      operation: "resolve",
+                      detail: cause.detail,
+                      cause,
+                    }),
+                ),
+              );
+            const baseEnv =
+              input.processEnvironment === undefined
+                ? processEnvironment
+                : { ...processEnvironment, ...input.processEnvironment };
+            return yield* makeAntigravityPrintRuntime({
+              executablePath: executable.executablePath,
+              executableVersion: executable.version,
+              profileDirectory,
+              cwd: input.cwd,
+              extraRoots: input.extraRoots,
+              baseEnv,
+              modelSelection: input.modelSelection,
+              resumeSessionId: input.resumeSessionId,
+              onTermination: input.onTermination,
+              getCatalog: Effect.all([
+                provider.snapshot.getSnapshot,
+                provider.getCatalogMetadata(),
+              ]).pipe(
+                Effect.map(([snapshot, metadata]) => ({
+                  catalogModels: snapshot.models,
+                  availableModels: metadata.availableModels,
+                  thinkingLevels: metadata.thinkingLevels,
+                })),
+              ),
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(SecureRandom.SecureRandom, random),
+              Effect.provideService(HostProcess.Platform, hostPlatform),
+            );
+          }),
           withProcess: authFlow.withProcess,
           defaultModel,
           supportsNativeGoals,
